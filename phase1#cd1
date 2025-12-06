@@ -1,0 +1,126 @@
+import os , sys , time , json , csv , threading , datetime
+import numpy as np
+import sounddevice as sd
+from scipy . io import wavfile
+import psutil
+import whisper
+MODEL_NAME = " base "
+SAMPLE_RATE = 48000
+FRAME_SIZE = 1024
+OUT_DIR = os . path . join ( os . path . expanduser ( " ~ " ) , " Desktop " , "
+whisper_runs " )
+CSV_PATH = os . path . join ( OUT_DIR , " metrics_log . csv " )
+LANGUAGE = None # auto - detect
+TASK = " transcribe "
+os . makedirs ( OUT_DIR , exist_ok = True )
+def estimate_power_and_energy ( cpu_percent , duration_s ) :
+power_w = cpu_percent * 0.15
+energy_j = power_w * duration_s
+return power_w , energy_j
+_stop = False
+def _wait_for_enter () :
+global _stop
+input ( " \ nPress Enter to stop recording ... " )
+_stop = True
+def record_audio () :
+global _stop
+_stop = False
+print ( f " \ nRecording at { SAMPLE_RATE } Hz ( Press Enter to stop ) ... " )
+threading . Thread ( target = _wait_for_enter , daemon = True ) . start ()
+chunks = []
+with sd . InputStream ( samplerate = SAMPLE_RATE , channels =1 , dtype = "
+float32 " ) as stream :
+while not _stop :
+frames , _ = stream . read ( FRAME_SIZE )
+chunks . append ( frames )
+audio = np . concatenate ( chunks , axis =0) if chunks else np . zeros
+((1 ,1) , dtype = np . float32 )
+if np . max ( np . abs ( audio ) ) > 0:
+audio = audio / np . max ( np . abs ( audio ) )
+ts = datetime . datetime . now () . strftime ( " % Y % m % d_ % H % M % S " )
+wav_path = os . path . join ( OUT_DIR , f " recorded_ { ts }. wav " )
+wavfile . write ( wav_path , SAMPLE_RATE , ( audio * 32767) . astype ( np .
+int16 ) )
+print ( f " Saved : { wav_path } " )
+return wav_path
+def transcribe_with_metrics ( audio_path ) :
+if not os . path . exists ( audio_path ) :
+print ( f " File not found : { audio_path } " )
+return
+print ( " \ nLoading Whisper model ... " )
+model = whisper . load_model ( MODEL_NAME )
+print ( " Transcribing ... " )
+cpu_before = psutil . cpu_percent ( interval =1)
+ram_before = psutil . virtual_memory () . used / (1024 * 1024)
+t0 = time . time ()
+result = model . transcribe ( audio_path , fp16 = False , task = TASK ,
+language = LANGUAGE )
+t1 = time . time ()
+cpu_after = psutil . cpu_percent ( interval =1)
+ram_after = psutil . virtual_memory () . used / (1024 * 1024)
+duration = t1 - t0
+p_before , e_before = estimate_power_and_energy ( cpu_before , duration
+)
+p_after , e_after = estimate_power_and_energy ( cpu_after , duration
+)
+text = ( result . get ( " text " ) or " " ) . strip ()
+lang = result . get ( " language " , " unknown " )
+base = os . path . splitext ( os . path . basename ( audio_path ) ) [0]
+txt_path = os . path . join ( OUT_DIR , f " { base } _transcript . txt " )
+with open ( txt_path , " w " , encoding = " utf -8 " ) as f :
+f . write ( text )
+metrics = {
+" timestamp " : datetime . datetime . now () . isoformat ( timespec = "
+seconds " ) ,
+" audio_file " : audio_path ,
+" processing_time_s " : round ( duration , 3) ,
+" ram_before_mb " : round ( ram_before , 2) ,
+" ram_after_mb " : round ( ram_after , 2) ,
+" cpu_before_percent " : round ( cpu_before , 2) ,
+" cpu_after_percent " : round ( cpu_after , 2) ,
+" power_before_w " : round ( p_before , 2) ,
+" power_after_w " : round ( p_after , 2) ,
+" energy_before_j " : round ( e_before , 2) ,
+" energy_after_j " : round ( e_after , 2) ,
+" model " : MODEL_NAME ,
+" task " : TASK ,
+" language_detected " : lang
+}
+json_path = os . path . join ( OUT_DIR , f " { base } _metrics . json " )
+with open ( json_path , " w " , encoding = " utf -8 " ) as f :
+json . dump ( metrics , f , ensure_ascii = False , indent =2)
+write_header = not os . path . exists ( CSV_PATH )
+header = [ " timestamp " ," audio_file " ," processing_time_s " ,
+" ram_before_mb " ," ram_after_mb " ,
+" cpu_before_percent " ," cpu_after_percent " ,
+" power_before_w " ," power_after_w " ,
+" energy_before_j " ," energy_after_j " ,
+" model " ," task " ," language_detected " ]
+row = [ metrics [ k ] for k in header ]
+with open ( CSV_PATH , " a " , newline = " " , encoding = " utf -8 " ) as f :
+w = csv . writer ( f )
+if write_header : w . writerow ( header )
+w . writerow ( row )
+print ( " \n - - Transcript --" )
+print ( text or " ( no speech detected ) " )
+print ( f " \ nSaved transcript : { txt_path } " )
+print ( f " Metrics JSON : { json_path } " )
+print ( f " Appended row to : { CSV_PATH } " )
+print ( f " Detected language : { lang } " )
+return metrics
+def main () :
+print ( " \ nChoose an option : " )
+print ( " 1) Record new audio ( Press Enter to stop ) " )
+print ( " 2) Transcribe existing audio file " )
+choice = input ( " \ nEnter 1 or 2: " ) . strip ()
+
+if choice == " 1 " :
+wav_path = record_audio ()
+transcribe_with_metrics ( wav_path )
+elif choice == " 2 " :
+path = input ( " \ nEnter audio file path : " ) . strip () . strip ( ’" ’)
+transcribe_with_metrics ( path )
+else :
+print ( " Invalid choice . " )
+if __name__ == " __main__ " :
+main ()
